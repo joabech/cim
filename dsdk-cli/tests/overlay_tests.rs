@@ -23,7 +23,7 @@ mod common;
 
 use common::{create_complex_sdk_config, create_minimal_sdk_config};
 use dsdk_cli::config::{
-    CopyFileConfig, GitConfig, InstallConfig, MakefileInclude, MakefileIncludeConfig,
+    BuildFolder, CopyFileConfig, GitConfig, InstallConfig, MakefileInclude, MakefileIncludeConfig,
     ToolchainConfig,
 };
 use dsdk_cli::overlay::{
@@ -451,7 +451,7 @@ fn test_merge_variables_remove_missing_errors() {
 fn test_apply_overlay_merges_own_entries_and_overrides_scalars() {
     let base = create_complex_sdk_config();
     let mut derived = create_minimal_sdk_config();
-    derived.build_folder = Some("custom-build".to_string());
+    derived.build_folder = Some("custom-build".into());
     derived.gits = vec![new_git(
         "drone-camera",
         "https://example.com/camera.git",
@@ -473,7 +473,7 @@ fn test_apply_overlay_merges_own_entries_and_overrides_scalars() {
     assert_eq!(merged.gits.len(), 3);
     assert!(merged.gits.iter().any(|g| g.name == "drone-camera"));
     assert!(!merged.gits.iter().any(|g| g.name == "application"));
-    assert_eq!(merged.build_folder.as_deref(), Some("custom-build"));
+    assert_eq!(merged.build_folder, Some("custom-build".into()));
     assert!(merged.extends.is_none());
 }
 
@@ -749,4 +749,31 @@ fn test_compute_owned_entries_default_overlay_and_minimal_derived_is_empty() {
     assert!(owned.toolchains.is_empty());
     assert!(owned.install.is_empty());
     assert!(owned.copy_files.is_empty());
+}
+
+#[test]
+fn test_apply_overlay_appends_build_folder_list_to_base() {
+    let mut base = create_minimal_sdk_config();
+    base.build_folder = Some("build/public".into());
+    let mut derived = create_minimal_sdk_config();
+    derived.build_folder = Some(BuildFolder::Many(vec![
+        "build/private".to_string(),
+        "build/public".to_string(),
+    ]));
+    let overlay = OverlayConfig {
+        gits: None,
+        toolchains: None,
+        install: None,
+        copy_files: None,
+        variables: None,
+    };
+
+    let merged = apply_overlay(base, derived, &overlay).expect("apply_overlay should succeed");
+    assert_eq!(
+        merged.build_folder,
+        Some(BuildFolder::Many(vec![
+            "build/public".to_string(),
+            "build/private".to_string(),
+        ]))
+    );
 }

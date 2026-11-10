@@ -153,9 +153,9 @@ fn resolve_build_folder_for_check(
 
 /// Discover `<build_folder>/<name>.mk` files for each git in the config.
 ///
-/// `build_folder` is the raw string from sdk.yml's `build_folder:` key.  It
-/// may be:
-/// - `None` — use the default `"build"` directory (backward-compatible).
+/// `build_folder` is the value of sdk.yml's `build_folder:` key: one folder or
+/// a list of folders searched in order (the first folder holding `<name>.mk`
+/// wins). Each folder may be:
 /// - A plain relative path (`"mk-files"`) — resolved relative to the workspace.
 /// - An absolute path (`"/opt/sdk/fragments"`) — used directly.
 /// - A manifest-variable reference (`"${{ WORKSPACE }}/mk-files"`) — the
@@ -172,20 +172,24 @@ fn resolve_build_folder_for_check(
 fn discover_git_mk_files(
     workspace_path: &std::path::Path,
     gits: &[config::GitConfig],
-    build_folder: Option<&str>,
+    build_folder: Option<&config::BuildFolder>,
     exclude: &[String],
 ) -> Vec<String> {
-    let folder = build_folder.unwrap_or("build");
-    let dir_for_check = resolve_build_folder_for_check(workspace_path, folder);
+    let folders: Vec<(String, std::path::PathBuf)> = config::build_folders(build_folder)
+        .into_iter()
+        .map(|f| {
+            let dir = resolve_build_folder_for_check(workspace_path, &f);
+            (f, dir)
+        })
+        .collect();
     gits.iter()
         .filter(|git| !exclude.iter().any(|n| n == &git.name))
         .filter_map(|git| {
-            let mk_path = dir_for_check.join(format!("{}.mk", git.name));
-            if mk_path.exists() {
-                Some(format!("{}/{}.mk", folder, git.name))
-            } else {
-                None
-            }
+            folders.iter().find_map(|(folder, dir)| {
+                dir.join(format!("{}.mk", git.name))
+                    .exists()
+                    .then(|| format!("{}/{}.mk", folder, git.name))
+            })
         })
         .collect()
 }
@@ -228,23 +232,29 @@ fn makefile_contains_target(content: &str, target_name: &str) -> bool {
 fn discover_overlay_phase_targets(
     workspace_path: &std::path::Path,
     gits: &[config::GitConfig],
-    build_folder: Option<&str>,
+    build_folder: Option<&config::BuildFolder>,
     exclude: &[String],
     phases: &[String],
 ) -> std::collections::HashMap<String, Vec<String>> {
     let mut phase_deps: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
-    let folder = build_folder.unwrap_or("build");
-    let dir_for_check = resolve_build_folder_for_check(workspace_path, folder);
+    let dirs: Vec<std::path::PathBuf> = config::build_folders(build_folder)
+        .iter()
+        .map(|f| resolve_build_folder_for_check(workspace_path, f))
+        .collect();
 
     for git in gits
         .iter()
         .filter(|g| !exclude.iter().any(|n| n == &g.name))
     {
-        let mk_path = dir_for_check.join(format!("{}.mk", git.name));
-        if !mk_path.exists() {
-            continue;
-        }
+        let mk_path = match dirs
+            .iter()
+            .map(|d| d.join(format!("{}.mk", git.name)))
+            .find(|p| p.exists())
+        {
+            Some(p) => p,
+            None => continue,
+        };
         let content = match std::fs::read_to_string(&mk_path) {
             Ok(c) => c,
             Err(_) => continue,
@@ -388,7 +398,7 @@ fn emit_makefile_includes<T: config::SdkConfigCore>(
         discover_git_mk_files(
             ws,
             sdk_config.gits(),
-            sdk_config.build_folder().as_deref(),
+            sdk_config.build_folder().as_ref(),
             &exclude_names,
         )
     } else {
@@ -574,7 +584,7 @@ pub(crate) fn generate_makefile_content<T: config::SdkConfigCore>(
             discover_overlay_phase_targets(
                 ws,
                 sdk_config.gits(),
-                sdk_config.build_folder().as_deref(),
+                sdk_config.build_folder().as_ref(),
                 &exclude_names,
                 &phases,
             )
@@ -1972,7 +1982,7 @@ mod tests {
                 commit: "main".to_string(),
                 ..Default::default()
             }],
-            build_folder: Some("mk-files".to_string()),
+            build_folder: Some("mk-files".into()),
             ..Default::default()
         };
 
@@ -2007,7 +2017,7 @@ mod tests {
                 commit: "main".to_string(),
                 ..Default::default()
             }],
-            build_folder: Some("other-dir".to_string()),
+            build_folder: Some("other-dir".into()),
             ..Default::default()
         };
 
@@ -2042,8 +2052,38 @@ mod tests {
             },
         ];
 
-        let found = discover_git_mk_files(tmp.path(), &gits, Some("fragments"), &[]);
+        let found = discover_git_mk_files(tmp.path(), &gits, Some(&"fragments".into()), &[]);
         assert_eq!(found, vec!["fragments/linux.mk".to_string()]);
+    }
+
+    #[test]
+    fn test_build_folder_list_searches_folders_in_order() {
+        // With several folders each git gets the fragment from the first
+        // folder that has it, so one git never gets two includes.
+        let tmp = tempfile::tempdir().unwrap();
+        for dir in ["frag-a", "frag-b"] {
+            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+        }
+        std::fs::write(tmp.path().join("frag-a/linux.mk"), "").unwrap();
+        std::fs::write(tmp.path().join("frag-b/linux.mk"), "").unwrap();
+        std::fs::write(tmp.path().join("frag-b/u-boot.mk"), "").unwrap();
+        let git = |name: &str| config::GitConfig {
+            name: name.to_string(),
+            url: format!("https://example.com/{name}.git"),
+            commit: "main".to_string(),
+            ..Default::default()
+        };
+        let gits = vec![git("linux"), git("u-boot"), git("zephyr")];
+        let folders = config::BuildFolder::Many(vec!["frag-a".to_string(), "frag-b".to_string()]);
+
+        let found = discover_git_mk_files(tmp.path(), &gits, Some(&folders), &[]);
+        assert_eq!(
+            found,
+            vec![
+                "frag-a/linux.mk".to_string(),
+                "frag-b/u-boot.mk".to_string()
+            ]
+        );
     }
 
     #[test]
@@ -2064,7 +2104,7 @@ mod tests {
                 commit: "main".to_string(),
                 ..Default::default()
             }],
-            build_folder: Some(abs_path.clone()),
+            build_folder: Some(abs_path.clone().into()),
             ..Default::default()
         };
 
@@ -2098,7 +2138,7 @@ mod tests {
                 commit: "main".to_string(),
                 ..Default::default()
             }],
-            build_folder: Some("${{ WORKSPACE }}/fragments".to_string()),
+            build_folder: Some("${{ WORKSPACE }}/fragments".into()),
             ..Default::default()
         };
 

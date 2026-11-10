@@ -386,13 +386,56 @@ pub fn default_bootstrap_jobs() -> usize {
         .unwrap_or(1)
 }
 
+/// The `build_folder:` value: one folder, or a list of folders searched in
+/// order for per-git `<name>.mk` fragments.
+///
+/// A list lets a target keep fragments from several checkouts or folders (for
+/// example a public and a private set) and still use auto-discovery. For each
+/// git the first folder that has `<name>.mk` wins.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum BuildFolder {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl BuildFolder {
+    /// The folders in search order.
+    pub fn folders(&self) -> Vec<String> {
+        match self {
+            BuildFolder::One(f) => vec![f.clone()],
+            BuildFolder::Many(v) => v.clone(),
+        }
+    }
+}
+
+impl From<&str> for BuildFolder {
+    fn from(s: &str) -> Self {
+        BuildFolder::One(s.to_string())
+    }
+}
+
+impl From<String> for BuildFolder {
+    fn from(s: String) -> Self {
+        BuildFolder::One(s)
+    }
+}
+
+/// Folders to search for fragments: the configured ones, or `build` when unset.
+pub fn build_folders(build_folder: Option<&BuildFolder>) -> Vec<String> {
+    match build_folder {
+        Some(b) => b.folders(),
+        None => vec!["build".to_string()],
+    }
+}
+
 pub trait SdkConfigCore {
     fn gits(&self) -> &Vec<GitConfig>;
     fn install(&self) -> &Option<Vec<InstallConfig>>;
     fn makefile_include(&self) -> Option<&MakefileInclude>;
     /// Workspace-relative directory in which per-git `<name>.mk` fragments are
     /// auto-discovered.  When `None` the default location `build/` is used.
-    fn build_folder(&self) -> &Option<String>;
+    fn build_folder(&self) -> &Option<BuildFolder>;
     /// Ordered list of phase names.  Controls which `sdk-<phase>` targets are
     /// generated and which `<repo>-<phase>` overlay targets are discovered.
     ///
@@ -1040,7 +1083,7 @@ pub struct SdkConfig {
     /// `build/` is used.  This is an optional convenience key; omitting it
     /// preserves the existing behaviour.
     #[serde(default)]
-    pub build_folder: Option<String>,
+    pub build_folder: Option<BuildFolder>,
     #[serde(default, deserialize_with = "deserialize_sdk_target")]
     pub envsetup: Option<SdkTarget>,
     #[serde(default, deserialize_with = "deserialize_sdk_target")]
@@ -1086,7 +1129,7 @@ impl SdkConfigCore for SdkConfig {
         self.makefile_include.as_ref()
     }
 
-    fn build_folder(&self) -> &Option<String> {
+    fn build_folder(&self) -> &Option<BuildFolder> {
         &self.build_folder
     }
 

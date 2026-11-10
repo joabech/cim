@@ -880,7 +880,7 @@ pub(crate) fn install_pip_packages_if_available(
         &sdk_config.gits,
         include_groups,
         exclude_groups,
-        sdk_config.build_folder.as_deref(),
+        sdk_config.build_folder.as_ref(),
     );
     let filtered_gits = filter_git_configs(&group_filtered_gits, pattern_regex);
     for git in &filtered_gits {
@@ -1834,7 +1834,7 @@ pub(crate) fn handle_init_command(config: InitConfig) -> bool {
 pub(crate) struct FilteredSdkConfig {
     pub(crate) gits: Vec<config::GitConfig>,
     pub(crate) makefile_include: Option<config::MakefileInclude>,
-    pub(crate) build_folder: Option<String>,
+    pub(crate) build_folder: Option<config::BuildFolder>,
     pub(crate) envsetup: Option<config::SdkTarget>,
     pub(crate) test: Option<config::SdkTarget>,
 }
@@ -1852,7 +1852,7 @@ impl config::SdkConfigCore for FilteredSdkConfig {
         self.makefile_include.as_ref()
     }
 
-    fn build_folder(&self) -> &Option<String> {
+    fn build_folder(&self) -> &Option<config::BuildFolder> {
         &self.build_folder
     }
 
@@ -1955,23 +1955,30 @@ pub(crate) fn filter_git_configs(
 /// explicit `group:` entries set in sdk.yml.
 pub(crate) const DEFAULT_GROUP: &str = "default";
 
-/// Name of the git whose checkout is the folder holding the per-git
-/// `<name>.mk` fragments: the first workspace-relative component of
-/// `build_folder` (default `build`). `None` if the folder is outside the
-/// workspace.
-pub(crate) fn build_fragment_git(build_folder: Option<&str>) -> Option<String> {
+/// Names of the gits whose checkouts hold the per-git `<name>.mk` fragments:
+/// the first workspace-relative component of each `build_folder` entry
+/// (default `build`). Folders outside the workspace have no git.
+pub(crate) fn build_fragment_gits(build_folder: Option<&config::BuildFolder>) -> Vec<String> {
     let mut vars = std::collections::HashMap::new();
     vars.insert("WORKSPACE".to_string(), ".".to_string());
-    let expanded =
-        dsdk_cli::workspace::expand_manifest_vars(build_folder.unwrap_or("build"), &vars);
-    let path = Path::new(&expanded);
-    if path.is_absolute() {
-        return None;
+    let mut gits: Vec<String> = Vec::new();
+    for folder in config::build_folders(build_folder) {
+        let expanded = dsdk_cli::workspace::expand_manifest_vars(&folder, &vars);
+        let path = Path::new(&expanded);
+        if path.is_absolute() {
+            continue;
+        }
+        let first = path.components().find_map(|c| match c {
+            std::path::Component::Normal(n) => n.to_str().map(String::from),
+            _ => None,
+        });
+        if let Some(g) = first {
+            if !gits.contains(&g) {
+                gits.push(g);
+            }
+        }
     }
-    path.components().find_map(|c| match c {
-        std::path::Component::Normal(n) => n.to_str().map(String::from),
-        _ => None,
-    })
+    gits
 }
 
 /// Split a comma-separated `--include-group`/`--exclude-group` value into a
@@ -1993,19 +2000,19 @@ pub(crate) fn parse_group_list(pattern: &str) -> Vec<String> {
 /// `exclude` are then dropped. Both lists empty is a no-op.
 ///
 /// The git that provides the `<build_folder>/<name>.mk` fragments (see
-/// `build_fragment_git`) is exempt: without it the workspace has no
+/// `build_fragment_gits`) is exempt: without it the workspace has no
 /// `<git>-<phase>` targets at all, whichever groups were selected.
 pub(crate) fn filter_git_configs_by_group(
     gits: &[config::GitConfig],
     include: &[String],
     exclude: &[String],
-    build_folder: Option<&str>,
+    build_folder: Option<&config::BuildFolder>,
 ) -> Vec<config::GitConfig> {
     if include.is_empty() && exclude.is_empty() {
         return gits.to_vec();
     }
 
-    let fragment_git = build_fragment_git(build_folder);
+    let fragment_gits = build_fragment_gits(build_folder);
 
     fn groups_of(git_cfg: &config::GitConfig) -> Vec<&str> {
         match &git_cfg.group {
@@ -2021,7 +2028,7 @@ pub(crate) fn filter_git_configs_by_group(
             let included =
                 include.is_empty() || groups.iter().any(|g| include.iter().any(|i| i == g));
             let excluded = groups.iter().any(|g| exclude.iter().any(|e| e == g));
-            if fragment_git.as_deref() == Some(git_cfg.name.as_str()) {
+            if fragment_gits.contains(&git_cfg.name) {
                 if !included || excluded {
                     messages::info(&format!(
                         "Keeping '{}' despite group selection: it provides the build fragments",
@@ -2113,7 +2120,7 @@ pub(crate) fn create_filtered_sdk_config<T: config::SdkConfigCore>(
         sdk_config.gits(),
         include_groups,
         exclude_groups,
-        sdk_config.build_folder().as_deref(),
+        sdk_config.build_folder().as_ref(),
     );
     let filtered_gits = filter_git_configs(&group_filtered_gits, pattern_regex);
     FilteredSdkConfig {
@@ -2168,7 +2175,7 @@ pub(crate) fn filtered_sdk_config_for_makefile(
         &sdk_config.gits,
         include_groups,
         exclude_groups,
-        sdk_config.build_folder.as_deref(),
+        sdk_config.build_folder.as_ref(),
     );
     filtered.gits = filter_git_configs(&group_filtered_gits, pattern_regex);
 
@@ -3292,7 +3299,7 @@ gits:
                 &gits,
                 &[],
                 &exclude,
-                Some("${{ WORKSPACE }}/mk-files")
+                Some(&"${{ WORKSPACE }}/mk-files".into())
             )),
             vec!["mk-files"]
         );
@@ -3300,9 +3307,15 @@ gits:
 
     #[test]
     fn test_build_fragment_git() {
-        assert_eq!(build_fragment_git(None).as_deref(), Some("build"));
-        assert_eq!(build_fragment_git(Some("./fw/mk")).as_deref(), Some("fw"));
-        assert_eq!(build_fragment_git(Some("/opt/mk")), None);
+        assert_eq!(build_fragment_gits(None), vec!["build"]);
+        assert_eq!(build_fragment_gits(Some(&"./fw/mk".into())), vec!["fw"]);
+        assert!(build_fragment_gits(Some(&"/opt/mk".into())).is_empty());
+        let many = config::BuildFolder::Many(vec![
+            "${{ WORKSPACE }}/a/x".to_string(),
+            "${{ WORKSPACE }}/b/y".to_string(),
+            "a/z".to_string(),
+        ]);
+        assert_eq!(build_fragment_gits(Some(&many)), vec!["a", "b"]);
     }
 
     #[test]

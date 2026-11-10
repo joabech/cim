@@ -35,8 +35,8 @@
 //! base entry or one of this target's own new entries.
 
 use crate::config::{
-    deserialize_string_or_vec, CopyFileConfig, GitConfig, InstallConfig, MakefileInclude,
-    MakefileIncludeConfig, SdkConfig, SdkConfigCore, ToolchainConfig,
+    deserialize_string_or_vec, BuildFolder, CopyFileConfig, GitConfig, InstallConfig,
+    MakefileInclude, MakefileIncludeConfig, SdkConfig, SdkConfigCore, ToolchainConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -585,6 +585,27 @@ pub fn merge_variables(
 /// whole-value override: `base`'s `files`/`exclude` come first, followed by
 /// `derived`'s own entries, with exact-duplicate strings/names skipped so a
 /// derived target repeating an inherited entry doesn't emit it twice.
+/// A plain-string `build_folder:` in `derived` replaces the base's, as before.
+/// A list in `derived` is appended to the base's folders, so a derived target
+/// can add its own fragment folder and keep auto-discovering the base's.
+fn merge_build_folder(
+    base: Option<BuildFolder>,
+    derived: Option<BuildFolder>,
+) -> Option<BuildFolder> {
+    match (base, derived) {
+        (Some(b), Some(BuildFolder::Many(d))) => {
+            let mut folders = b.folders();
+            for f in d {
+                if !folders.contains(&f) {
+                    folders.push(f);
+                }
+            }
+            Some(BuildFolder::Many(folders))
+        }
+        (b, d) => d.or(b),
+    }
+}
+
 fn merge_makefile_include(
     base: Option<MakefileInclude>,
     derived: Option<MakefileInclude>,
@@ -656,7 +677,7 @@ pub fn apply_overlay(
         copy_files,
         install,
         makefile_include: merge_makefile_include(base.makefile_include, derived.makefile_include),
-        build_folder: derived.build_folder.or(base.build_folder),
+        build_folder: merge_build_folder(base.build_folder, derived.build_folder),
         envsetup: derived.envsetup.or(base.envsetup),
         test: derived.test.or(base.test),
         clean: derived.clean.or(base.clean),
