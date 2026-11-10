@@ -777,3 +777,26 @@ fn test_apply_overlay_appends_build_folder_list_to_base() {
         ]))
     );
 }
+
+#[test]
+fn test_apply_overlay_build_folder_list_keeps_default_base_folder() {
+    let base = create_minimal_sdk_config();
+    let mut derived = create_minimal_sdk_config();
+    derived.build_folder = Some(BuildFolder::Many(vec!["build-extra".to_string()]));
+    let overlay = OverlayConfig {
+        gits: None,
+        toolchains: None,
+        install: None,
+        copy_files: None,
+        variables: None,
+    };
+
+    let merged = apply_overlay(base, derived, &overlay).expect("apply_overlay should succeed");
+    assert_eq!(
+        merged.build_folder,
+        Some(BuildFolder::Many(vec![
+            "build".to_string(),
+            "build-extra".to_string(),
+        ]))
+    );
+}

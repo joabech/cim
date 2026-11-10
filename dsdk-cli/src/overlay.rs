@@ -587,14 +587,16 @@ pub fn merge_variables(
 /// derived target repeating an inherited entry doesn't emit it twice.
 /// A plain-string `build_folder:` in `derived` replaces the base's, as before.
 /// A list in `derived` is appended to the base's folders, so a derived target
-/// can add its own fragment folder and keep auto-discovering the base's.
+/// can add its own fragment folder and keep auto-discovering the base's. A base
+/// without `build_folder` counts as the default folder `build`.
 fn merge_build_folder(
     base: Option<BuildFolder>,
     derived: Option<BuildFolder>,
 ) -> Option<BuildFolder> {
     match (base, derived) {
-        (Some(b), Some(BuildFolder::Many(d))) => {
-            let mut folders = b.folders();
+        (b, Some(BuildFolder::Many(d))) => {
+            // A base without build_folder uses the default folder, so keep it.
+            let mut folders = crate::config::build_folders(b.as_ref());
             for f in d {
                 if !folders.contains(&f) {
                     folders.push(f);
