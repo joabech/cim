@@ -854,3 +854,26 @@ fn test_merge_gits_overlay_modify_can_mark_fragments() {
     let merged = merge_gits(base, vec![], Some(&overlay)).expect("merge should succeed");
     assert_eq!(merged[0].fragments, Some(true));
 }
+
+#[test]
+fn test_apply_overlay_chain_last_layer_fragments_first() {
+    // base <- mid <- top: the last target in the chain is searched first.
+    let mut base = create_minimal_sdk_config();
+    base.gits = vec![fragments_git("build")];
+    let mut mid = create_minimal_sdk_config();
+    mid.gits = vec![fragments_git("build-mid")];
+    let mut top = create_minimal_sdk_config();
+    top.gits = vec![fragments_git("build-top")];
+
+    let merged = apply_overlay(base, mid, &OverlayConfig::default())
+        .and_then(|m| apply_overlay(m, top, &OverlayConfig::default()))
+        .expect("apply_overlay should succeed");
+    assert_eq!(
+        fragment_folders(&merged.gits, merged.build_folder.as_ref()),
+        vec![
+            "build-top".to_string(),
+            "build-mid".to_string(),
+            "build".to_string()
+        ]
+    );
+}
