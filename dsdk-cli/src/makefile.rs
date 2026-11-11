@@ -131,7 +131,7 @@ fn makefile_divider(title: &str) -> String {
 ///   by [`dsdk_cli::workspace::expand_env_vars`].
 /// - An absolute path — used directly.
 /// - A plain relative path — joined with `workspace_path`.
-fn resolve_build_folder_for_check(
+pub(crate) fn resolve_build_folder_for_check(
     workspace_path: &std::path::Path,
     raw: &str,
 ) -> std::path::PathBuf {
@@ -176,6 +176,32 @@ fn discover_git_mk_files(
     build_folder: Option<&config::BuildFolder>,
     exclude: &[String],
 ) -> Vec<String> {
+    find_git_fragments(workspace_path, gits, build_folder, exclude)
+        .into_iter()
+        .map(|f| format!("{}/{}.mk", f.folder, f.git))
+        .collect()
+}
+
+/// One per-git fragment chosen for the Makefile.
+pub(crate) struct GitFragment {
+    /// The git the fragment builds (`<git>.mk`).
+    pub git: String,
+    /// The fragment folder as written in the manifest (or the marked git's name).
+    pub folder: String,
+    /// The folder on disk.
+    pub dir: std::path::PathBuf,
+    /// The fragment file on disk.
+    pub path: std::path::PathBuf,
+}
+
+/// For each git, the fragment the Makefile uses: `<git>.mk` from the first
+/// fragment folder that has it (see `config::fragment_folders`).
+pub(crate) fn find_git_fragments(
+    workspace_path: &std::path::Path,
+    gits: &[config::GitConfig],
+    build_folder: Option<&config::BuildFolder>,
+    exclude: &[String],
+) -> Vec<GitFragment> {
     let folders: Vec<(String, std::path::PathBuf)> = config::fragment_folders(gits, build_folder)
         .into_iter()
         .map(|f| {
@@ -187,9 +213,13 @@ fn discover_git_mk_files(
         .filter(|git| !exclude.iter().any(|n| n == &git.name))
         .filter_map(|git| {
             folders.iter().find_map(|(folder, dir)| {
-                dir.join(format!("{}.mk", git.name))
-                    .exists()
-                    .then(|| format!("{}/{}.mk", folder, git.name))
+                let path = dir.join(format!("{}.mk", git.name));
+                path.exists().then(|| GitFragment {
+                    git: git.name.clone(),
+                    folder: folder.clone(),
+                    dir: dir.clone(),
+                    path,
+                })
             })
         })
         .collect()

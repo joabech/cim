@@ -185,9 +185,17 @@ fn main() {
             genconfig,
             include,
             exclude,
+            fragments_dir,
             dry_run,
         } => {
-            handle_release_command(tag.as_deref(), *genconfig, include, exclude, *dry_run);
+            handle_release_command(
+                tag.as_deref(),
+                *genconfig,
+                include,
+                exclude,
+                fragments_dir.as_deref(),
+                *dry_run,
+            );
         }
         Commands::Config {
             list,

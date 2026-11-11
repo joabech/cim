@@ -274,6 +274,13 @@ pub enum Commands {
         /// --exclude drivers --exclude CMSIS_6.
         #[arg(short, long, value_name = "REGEX")]
         exclude: Vec<String>,
+        /// Write the final build fragments into DIR
+        ///
+        /// One <git>.mk per git in the workspace: the fragment the Makefile
+        /// uses (with extends:, the last layer wins), plus FRAGMENTS.txt with
+        /// the source folder and commit of each file. DIR must be new or empty.
+        #[arg(short = 'f', long, value_name = "DIR")]
+        fragments_dir: Option<std::path::PathBuf>,
         /// Show what would be done without changes
         #[arg(short = 'n', long)]
         dry_run: bool,

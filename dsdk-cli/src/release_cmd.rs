@@ -25,11 +25,124 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Bail out unless exactly one of `--tag`/`--genconfig` (or both) was given.
-fn validate_release_args(tag: Option<&str>, genconfig: bool) -> Result<(), ()> {
-    if tag.is_none() && !genconfig {
-        messages::error("Must specify either --tag or --genconfig (or both)");
+/// Bail out unless at least one of `--tag`/`--genconfig`/`--fragments-dir`
+/// was given.
+fn validate_release_args(
+    tag: Option<&str>,
+    genconfig: bool,
+    fragments_dir: Option<&Path>,
+) -> Result<(), ()> {
+    if tag.is_none() && !genconfig && fragments_dir.is_none() {
+        messages::error("Must specify --tag, --genconfig or --fragments-dir (or several)");
         return Err(());
+    }
+    Ok(())
+}
+
+/// Write the final view of the build fragments into `out_dir`: for each git
+/// checked out in the workspace, the `<git>.mk` that the Makefile uses (with
+/// `extends:`, the last layer of the chain wins), and `FRAGMENTS.txt` with the
+/// folder and commit each file came from. Fragments that the Makefile does not
+/// use (hidden by a later layer, or with no git) are left out and listed.
+/// `out_dir` must not exist yet, or be empty.
+fn write_release_fragments(
+    sdk_config: &config::SdkConfig,
+    workspace_path: &Path,
+    out_dir: &Path,
+    dry_run: bool,
+) -> Result<(), ()> {
+    if out_dir.exists()
+        && fs::read_dir(out_dir)
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(true)
+    {
+        messages::error(&format!(
+            "--fragments-dir {}: folder exists and is not empty",
+            out_dir.display()
+        ));
+        return Err(());
+    }
+
+    let exclude: Vec<String> = sdk_config
+        .makefile_include
+        .as_ref()
+        .map(|mi| mi.exclude().to_vec())
+        .unwrap_or_default();
+    // Only gits that are in this workspace (group selection may leave some out).
+    let gits: Vec<config::GitConfig> = sdk_config
+        .gits
+        .iter()
+        .filter(|g| workspace_path.join(&g.name).exists())
+        .cloned()
+        .collect();
+    let fragments = crate::makefile::find_git_fragments(
+        workspace_path,
+        &gits,
+        sdk_config.build_folder.as_ref(),
+        &exclude,
+    );
+
+    // Fragment files on disk that the Makefile does not use.
+    let used: HashSet<PathBuf> = fragments.iter().map(|f| f.path.clone()).collect();
+    let mut unused: Vec<String> = Vec::new();
+    for folder in config::fragment_folders(&gits, sdk_config.build_folder.as_ref()) {
+        let dir = crate::makefile::resolve_build_folder_for_check(workspace_path, &folder);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "mk") && !used.contains(p))
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .collect();
+        names.sort();
+        unused.extend(names.into_iter().map(|n| format!("{}/{}", folder, n)));
+    }
+
+    let mut listing = String::from(
+        "# Build fragments written by 'cim release --fragments-dir'.\n\
+         # One <git>.mk per git in the workspace. When several fragment folders\n\
+         # have the same file, the last layer of the extends: chain wins.\n\
+         # <file> <source folder> <source commit>\n",
+    );
+    for f in &fragments {
+        let commit = get_current_commit_hash(&f.dir).unwrap_or_else(|| "unknown".to_string());
+        listing.push_str(&format!("{}.mk {} {}\n", f.git, f.folder, commit));
+    }
+
+    if !dry_run {
+        let fail = |e: std::io::Error| {
+            messages::error(&format!("--fragments-dir {}: {}", out_dir.display(), e));
+        };
+        fs::create_dir_all(out_dir).map_err(fail)?;
+        for f in &fragments {
+            let dest = out_dir.join(format!("{}.mk", f.git));
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(fail)?;
+            }
+            fs::copy(&f.path, &dest).map_err(fail)?;
+        }
+        fs::write(out_dir.join("FRAGMENTS.txt"), &listing).map_err(fail)?;
+    }
+
+    messages::status(&format!(
+        "{} {} build fragments to {}",
+        if dry_run { "Would write" } else { "Wrote" },
+        fragments.len(),
+        out_dir.display()
+    ));
+    for f in &fragments {
+        messages::status(&format!("    - {}.mk (from {})", f.git, f.folder));
+    }
+    if !unused.is_empty() {
+        messages::status(&format!(
+            "  Not used (hidden by a later layer, or no git): {}",
+            unused.len()
+        ));
+        for u in &unused {
+            messages::status(&format!("    - {}", u));
+        }
     }
     Ok(())
 }
@@ -350,6 +463,7 @@ pub(crate) fn handle_release_command(
     genconfig: bool,
     include_patterns: &[String],
     exclude_patterns: &[String],
+    fragments_dir: Option<&Path>,
     dry_run: bool,
 ) {
     // Must be run from within a workspace
@@ -361,11 +475,19 @@ pub(crate) fn handle_release_command(
         }
     };
 
-    if validate_release_args(tag, genconfig).is_err() {
+    if validate_release_args(tag, genconfig, fragments_dir).is_err() {
         return;
     }
 
-    print_release_start_status(tag, &workspace_path, dry_run);
+    let fragments_only = tag.is_none() && !genconfig;
+    if fragments_only {
+        messages::status(&format!(
+            "Writing build fragments from workspace: {}",
+            workspace_path.display()
+        ));
+    } else {
+        print_release_start_status(tag, &workspace_path, dry_run);
+    }
 
     let sdk_config = match load_config_with_user_overrides(&config_path, false) {
         Ok(config) => config,
@@ -375,9 +497,13 @@ pub(crate) fn handle_release_command(
         }
     };
 
-    let owned_names = match resolve_release_owned_gits(&config_path) {
-        Ok(names) => names,
-        Err(()) => return,
+    let owned_names = if fragments_only {
+        None
+    } else {
+        match resolve_release_owned_gits(&config_path) {
+            Ok(names) => names,
+            Err(()) => return,
+        }
     };
 
     let (include_regex, exclude_regex) =
@@ -410,7 +536,15 @@ pub(crate) fn handle_release_command(
         return;
     }
 
-    print_release_summary(tag, dry_run, &results);
+    if let Some(dir) = fragments_dir {
+        if write_release_fragments(&sdk_config, &workspace_path, dir, dry_run).is_err() {
+            return;
+        }
+    }
+
+    if !fragments_only {
+        print_release_summary(tag, dry_run, &results);
+    }
 }
 
 /// Get the current commit hash from a repository
@@ -1856,6 +1990,52 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn test_write_release_fragments_last_layer_wins() {
+        // build (base) and build-priv (overlay) both have linux.mk: the
+        // overlay's copy is written. extra.mk has no git and is left out.
+        let (_tmp, ws) = create_test_workspace();
+        for dir in ["build", "build-priv", "linux", "u-boot"] {
+            fs::create_dir_all(ws.join(dir)).unwrap();
+        }
+        fs::write(ws.join("build/linux.mk"), "base").unwrap();
+        fs::write(ws.join("build/u-boot.mk"), "base u-boot").unwrap();
+        fs::write(ws.join("build-priv/linux.mk"), "overlay").unwrap();
+        fs::write(ws.join("build-priv/extra.mk"), "no git").unwrap();
+        let git = |name: &str, fragments: bool| config::GitConfig {
+            name: name.to_string(),
+            url: format!("https://example.com/{name}.git"),
+            commit: "main".to_string(),
+            fragments: fragments.then_some(true),
+            ..Default::default()
+        };
+        let sdk_config = config::SdkConfig {
+            gits: vec![
+                git("build", true),
+                git("linux", false),
+                git("u-boot", false),
+                git("zephyr", false), // not in the workspace
+                git("build-priv", true),
+            ],
+            ..Default::default()
+        };
+        let out = ws.join("out");
+
+        write_release_fragments(&sdk_config, &ws, &out, false).unwrap();
+        assert_eq!(fs::read_to_string(out.join("linux.mk")).unwrap(), "overlay");
+        assert_eq!(
+            fs::read_to_string(out.join("u-boot.mk")).unwrap(),
+            "base u-boot"
+        );
+        assert!(!out.join("extra.mk").exists());
+        let listing = fs::read_to_string(out.join("FRAGMENTS.txt")).unwrap();
+        assert!(listing.contains("linux.mk build-priv "));
+        assert!(listing.contains("u-boot.mk build "));
+
+        // A second run into the same, now non-empty, folder is refused.
+        assert!(write_release_fragments(&sdk_config, &ws, &out, false).is_err());
+    }
 
     // Test helper function to create a temporary workspace
     fn create_test_workspace() -> (TempDir, PathBuf) {
