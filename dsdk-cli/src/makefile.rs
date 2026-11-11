@@ -151,11 +151,12 @@ fn resolve_build_folder_for_check(
     }
 }
 
-/// Discover `<build_folder>/<name>.mk` files for each git in the config.
+/// Discover `<folder>/<name>.mk` files for each git in the config.
 ///
-/// `build_folder` is the value of sdk.yml's `build_folder:` key: one folder or
-/// a list of folders searched in order (the first folder holding `<name>.mk`
-/// wins). Each folder may be:
+/// The folders are the checkouts of the gits marked `fragments: true`, or else
+/// the value of sdk.yml's `build_folder:` key (see `config::fragment_folders`).
+/// They are searched in order and the first folder holding `<name>.mk` wins.
+/// A `build_folder:` entry may be:
 /// - A plain relative path (`"mk-files"`) — resolved relative to the workspace.
 /// - An absolute path (`"/opt/sdk/fragments"`) — used directly.
 /// - A manifest-variable reference (`"${{ WORKSPACE }}/mk-files"`) — the
@@ -175,7 +176,7 @@ fn discover_git_mk_files(
     build_folder: Option<&config::BuildFolder>,
     exclude: &[String],
 ) -> Vec<String> {
-    let folders: Vec<(String, std::path::PathBuf)> = config::build_folders(build_folder)
+    let folders: Vec<(String, std::path::PathBuf)> = config::fragment_folders(gits, build_folder)
         .into_iter()
         .map(|f| {
             let dir = resolve_build_folder_for_check(workspace_path, &f);
@@ -238,7 +239,7 @@ fn discover_overlay_phase_targets(
 ) -> std::collections::HashMap<String, Vec<String>> {
     let mut phase_deps: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
-    let dirs: Vec<std::path::PathBuf> = config::build_folders(build_folder)
+    let dirs: Vec<std::path::PathBuf> = config::fragment_folders(gits, build_folder)
         .iter()
         .map(|f| resolve_build_folder_for_check(workspace_path, f))
         .collect();
@@ -393,7 +394,12 @@ fn emit_makefile_includes<T: config::SdkConfigCore>(
         .map(|mi| mi.exclude().to_vec())
         .unwrap_or_default();
 
-    // Auto-discover per-git makefile fragments: <build_folder>/<name>.mk
+    // Auto-discover per-git makefile fragments: <folder>/<name>.mk
+    if sdk_config.build_folder().is_some() && !config::fragment_gits(sdk_config.gits()).is_empty() {
+        messages::info(
+            "Warning: build_folder: is ignored: gits marked 'fragments: true' give the fragment folders",
+        );
+    }
     let git_mk_includes: Vec<String> = if let Some(ws) = workspace_path {
         discover_git_mk_files(
             ws,
@@ -2082,6 +2088,42 @@ mod tests {
             vec![
                 "frag-a/linux.mk".to_string(),
                 "frag-b/u-boot.mk".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn test_fragment_gits_replace_build_folder_and_last_wins() {
+        // Gits marked `fragments: true` give the folders. The last marked git
+        // (a derived target's) is searched first, and build_folder is unused.
+        let tmp = tempfile::tempdir().unwrap();
+        for dir in ["build", "build-priv", "ignored"] {
+            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+        }
+        std::fs::write(tmp.path().join("build/linux.mk"), "").unwrap();
+        std::fs::write(tmp.path().join("build/u-boot.mk"), "").unwrap();
+        std::fs::write(tmp.path().join("build-priv/linux.mk"), "").unwrap();
+        std::fs::write(tmp.path().join("ignored/zephyr.mk"), "").unwrap();
+        let git = |name: &str, fragments: bool| config::GitConfig {
+            name: name.to_string(),
+            url: format!("https://example.com/{name}.git"),
+            commit: "main".to_string(),
+            fragments: fragments.then_some(true),
+            ..Default::default()
+        };
+        let gits = vec![
+            git("build", true),
+            git("linux", false),
+            git("u-boot", false),
+            git("zephyr", false),
+            git("build-priv", true),
+        ];
+        let found = discover_git_mk_files(tmp.path(), &gits, Some(&"ignored".into()), &[]);
+        assert_eq!(
+            found,
+            vec![
+                "build-priv/linux.mk".to_string(),
+                "build/u-boot.mk".to_string()
             ]
         );
     }

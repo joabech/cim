@@ -1956,9 +1956,17 @@ pub(crate) fn filter_git_configs(
 pub(crate) const DEFAULT_GROUP: &str = "default";
 
 /// Names of the gits whose checkouts hold the per-git `<name>.mk` fragments:
-/// the first workspace-relative component of each `build_folder` entry
-/// (default `build`). Folders outside the workspace have no git.
-pub(crate) fn build_fragment_gits(build_folder: Option<&config::BuildFolder>) -> Vec<String> {
+/// the gits marked `fragments: true`, or else the first workspace-relative
+/// component of each `build_folder` entry (default `build`). Folders outside
+/// the workspace have no git.
+pub(crate) fn build_fragment_gits(
+    gits: &[config::GitConfig],
+    build_folder: Option<&config::BuildFolder>,
+) -> Vec<String> {
+    let marked = config::fragment_gits(gits);
+    if !marked.is_empty() {
+        return marked;
+    }
     let mut vars = std::collections::HashMap::new();
     vars.insert("WORKSPACE".to_string(), ".".to_string());
     let mut gits: Vec<String> = Vec::new();
@@ -2012,7 +2020,7 @@ pub(crate) fn filter_git_configs_by_group(
         return gits.to_vec();
     }
 
-    let fragment_gits = build_fragment_gits(build_folder);
+    let fragment_gits = build_fragment_gits(gits, build_folder);
 
     fn groups_of(git_cfg: &config::GitConfig) -> Vec<&str> {
         match &git_cfg.group {
@@ -3307,15 +3315,27 @@ gits:
 
     #[test]
     fn test_build_fragment_git() {
-        assert_eq!(build_fragment_gits(None), vec!["build"]);
-        assert_eq!(build_fragment_gits(Some(&"./fw/mk".into())), vec!["fw"]);
-        assert!(build_fragment_gits(Some(&"/opt/mk".into())).is_empty());
+        assert_eq!(build_fragment_gits(&[], None), vec!["build"]);
+        assert_eq!(
+            build_fragment_gits(&[], Some(&"./fw/mk".into())),
+            vec!["fw"]
+        );
+        assert!(build_fragment_gits(&[], Some(&"/opt/mk".into())).is_empty());
         let many = config::BuildFolder::Many(vec![
             "${{ WORKSPACE }}/a/x".to_string(),
             "${{ WORKSPACE }}/b/y".to_string(),
             "a/z".to_string(),
         ]);
-        assert_eq!(build_fragment_gits(Some(&many)), vec!["a", "b"]);
+        assert_eq!(build_fragment_gits(&[], Some(&many)), vec!["a", "b"]);
+        let mut marked = git_config("build", None);
+        marked.fragments = Some(true);
+        let mut marked_priv = git_config("build-priv", None);
+        marked_priv.fragments = Some(true);
+        let gits = vec![marked, git_config("linux", None), marked_priv];
+        assert_eq!(
+            build_fragment_gits(&gits, Some(&"other".into())),
+            vec!["build-priv", "build"]
+        );
     }
 
     #[test]

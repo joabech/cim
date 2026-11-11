@@ -432,9 +432,12 @@ cim update [--match REGEX] [--include-group NAMES] [--exclude-group NAMES]
 Generate Makefile from sdk.yml (run from workspace). Emits standard
 `sdk-*` targets (`sdk-build`, `sdk-test`, `sdk-clean`, `sdk-flash`,
 `sdk-envsetup`, `sdk-help`) and a target per git repository. Per-git build
-fragment files (`<name>.mk`) are auto-discovered from the directory
-set by `build_folder` (default: `build/`) and added as `-include`
-directives automatically.
+fragment files (`<name>.mk`) are auto-discovered and added as `-include`
+directives automatically. cim searches the checkouts of the gits marked
+`fragments: true` (see the `gits:` section). With `extends:`, each layer
+marks its own build git, and the derived target's folder is searched first,
+so its `<name>.mk` wins over the base's. When no git is marked, cim uses the
+directory set by `build_folder` (default: `build/`).
 
 ```bash
 cim makefile [--no-dividers] [--include-group NAMES] [--exclude-group NAMES]
@@ -545,9 +548,9 @@ cim init -t my-sdk --exclude-group docs,optional
 `--exclude-group` can be combined; a repository must satisfy both to be
 included.
 
-The git that provides the per-git `<build_folder>/<name>.mk` fragments
-(by default the git named `build`, i.e. the one checked out into
-`build_folder`) is always kept, whatever group selection is used.
+The gits that provide the per-git `<name>.mk` fragments (the gits marked
+`fragments: true`, or else the one checked out into `build_folder`, by
+default `build`) are always kept, whatever group selection is used.
 Without it the workspace would have no `<git>-<phase>` targets.
 `--match` still applies to it as to any other repository.
 
@@ -1137,6 +1140,10 @@ install:
 #             an install step's depends_on_gits, which links an install: step
 #             to the git(s) it needs -- see the install: section above.)
 # commit: can be a branch, tag, or specific commit hash.
+# fragments: true marks a build git: its checkout holds the per-git <name>.mk
+#             fragments for cim makefile. Each layer of an extends: chain marks
+#             its own build git (give it a unique name, e.g. build-priv); the
+#             derived target's folder is searched first. Replaces build_folder.
 # python-deps: path(s) to requirements.txt files for this repository's Python
 #             dependencies, relative to the git's own checkout directory.
 #             Accepts a single path or a list. cim install pip creates an
@@ -1152,6 +1159,7 @@ gits:
   - name: build
     url: https://github.com/OP-TEE/build.git
     commit: master
+    fragments: true
     build:
       - make -C build -j`nproc` $(MAKEFLAGS)
 

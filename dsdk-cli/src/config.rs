@@ -429,6 +429,31 @@ pub fn build_folders(build_folder: Option<&BuildFolder>) -> Vec<String> {
     }
 }
 
+/// Names of the gits marked `fragments: true`, in search order: the last
+/// marked git first. A derived target's own gits come after its base's in the
+/// merged list, so a derived target's fragments win over the base's.
+pub fn fragment_gits(gits: &[GitConfig]) -> Vec<String> {
+    gits.iter()
+        .rev()
+        .filter(|g| g.fragments == Some(true))
+        .map(|g| g.name.clone())
+        .collect()
+}
+
+/// Folders to search for per-git `<name>.mk` fragments, in search order.
+///
+/// When any git is marked `fragments: true`, the checkouts of those gits are
+/// the folders (see `fragment_gits`) and `build_folder:` is not used.
+/// Otherwise `build_folder:` is used (default `build`), as before.
+pub fn fragment_folders(gits: &[GitConfig], build_folder: Option<&BuildFolder>) -> Vec<String> {
+    let marked = fragment_gits(gits);
+    if marked.is_empty() {
+        build_folders(build_folder)
+    } else {
+        marked
+    }
+}
+
 pub trait SdkConfigCore {
     fn gits(&self) -> &Vec<GitConfig>;
     fn install(&self) -> &Option<Vec<InstallConfig>>;
@@ -493,6 +518,12 @@ pub struct GitConfig {
     /// implicitly belongs to the "default" group.
     #[serde(default, deserialize_with = "deserialize_string_or_vec")]
     pub group: Option<Vec<String>>,
+    /// `true` marks this git as a build git: its checkout holds per-git
+    /// `<name>.mk` fragments for `cim makefile` to auto-discover. With
+    /// `extends:`, each layer marks its own build git and all are searched,
+    /// the derived target's first. Replaces `build_folder:` when set.
+    #[serde(default)]
+    pub fragments: Option<bool>,
 }
 
 /// Configuration for installing a component/tool in the workspace.

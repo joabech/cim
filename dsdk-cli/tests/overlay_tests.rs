@@ -23,8 +23,8 @@ mod common;
 
 use common::{create_complex_sdk_config, create_minimal_sdk_config};
 use dsdk_cli::config::{
-    BuildFolder, CopyFileConfig, GitConfig, InstallConfig, MakefileInclude, MakefileIncludeConfig,
-    ToolchainConfig,
+    fragment_folders, BuildFolder, CopyFileConfig, GitConfig, InstallConfig, MakefileInclude,
+    MakefileIncludeConfig, ToolchainConfig,
 };
 use dsdk_cli::overlay::{
     apply_overlay, compute_owned_entries, merge_copy_files, merge_gits, merge_install,
@@ -149,6 +149,7 @@ fn test_merge_gits_overlay_modify_overrides_only_patched_fields() {
             documentation_dir: None,
             python_deps: None,
             group: None,
+            fragments: None,
         }],
     };
 
@@ -183,6 +184,7 @@ fn test_merge_gits_overlay_modify_can_target_own_new_entry() {
             documentation_dir: None,
             python_deps: None,
             group: None,
+            fragments: None,
         }],
     };
 
@@ -219,6 +221,7 @@ fn test_merge_gits_overlay_modify_missing_errors() {
             documentation_dir: None,
             python_deps: None,
             group: None,
+            fragments: None,
         }],
     };
 
@@ -704,6 +707,7 @@ fn test_compute_owned_entries_across_all_sections() {
                 documentation_dir: None,
                 python_deps: None,
                 group: None,
+                fragments: None,
             }],
         }),
         toolchains: None,
@@ -799,4 +803,54 @@ fn test_apply_overlay_build_folder_list_keeps_default_base_folder() {
             "build-extra".to_string(),
         ]))
     );
+}
+
+fn fragments_git(name: &str) -> GitConfig {
+    GitConfig {
+        fragments: Some(true),
+        ..new_git(name, &format!("https://example.com/{name}.git"), "main")
+    }
+}
+
+#[test]
+fn test_apply_overlay_searches_derived_fragment_git_first() {
+    // Each layer marks its own build git. The derived target's git comes
+    // later in the merged list, so its fragments are searched first.
+    let mut base = create_minimal_sdk_config();
+    base.gits = vec![
+        fragments_git("build"),
+        new_git("linux", "https://example.com/linux.git", "main"),
+    ];
+    let mut derived = create_minimal_sdk_config();
+    derived.gits = vec![fragments_git("build-priv")];
+
+    let merged = apply_overlay(base, derived, &OverlayConfig::default())
+        .expect("apply_overlay should succeed");
+    assert_eq!(
+        fragment_folders(&merged.gits, merged.build_folder.as_ref()),
+        vec!["build-priv".to_string(), "build".to_string()]
+    );
+}
+
+#[test]
+fn test_merge_gits_overlay_modify_can_mark_fragments() {
+    let base = vec![new_git("tools", "https://example.com/tools.git", "main")];
+    let overlay = GitsOverlay {
+        remove: vec![],
+        modify: vec![GitPatch {
+            name: "tools".to_string(),
+            url: None,
+            commit: None,
+            build_depends_on: None,
+            git_depends_on: None,
+            build: None,
+            documentation_dir: None,
+            python_deps: None,
+            group: None,
+            fragments: Some(true),
+        }],
+    };
+
+    let merged = merge_gits(base, vec![], Some(&overlay)).expect("merge should succeed");
+    assert_eq!(merged[0].fragments, Some(true));
 }
